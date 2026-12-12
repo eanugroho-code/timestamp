@@ -63,14 +63,15 @@
       <h2><span>Preview</span><span class="src" id="srcLabel">Belum ada foto</span></h2>
       <div class="body">
         <div class="stage" id="stage">
-          <div class="placeholder" id="placeholder"><b>📷</b>Buka kamera untuk memotret langsung,<br>atau upload foto asli dari kamera HP (yang masih menyimpan data GPS).</div>
+          <div class="placeholder" id="placeholder"><b>📷</b>Tekan <b style="display:inline;font-size:inherit">Potret dengan Kamera HP</b> untuk mulai.<br>Foto langsung dicap waktu &amp; GPS saat dipotret.</div>
           <video id="video" class="hidden" playsinline muted></video>
           <canvas id="out" class="hidden"></canvas>
           <div class="gpsbadge" id="gpsBadge">Mencari GPS…</div>
         </div>
 
+        <button id="btnNative" class="full" style="margin-top:12px;font-size:15px">📷 Potret dengan Kamera HP</button>
         <div class="row row3">
-          <button id="btnCam" class="b-dark">📹 Buka Kamera</button>
+          <button id="btnCam" class="b-dark">📹 Kamera Browser</button>
           <button id="btnShot" disabled>📸 Jepret</button>
           <button id="btnUpload" class="b-blue">⬆️ Upload Foto</button>
         </div>
@@ -181,6 +182,7 @@
 </main>
 
 <input type="file" id="fileInput" accept="image/jpeg,image/heic,image/*" class="hidden">
+<input type="file" id="camInput" accept="image/*" capture="environment" class="hidden">
 
 <script>
 (() => {
@@ -279,22 +281,51 @@
   }
 
   // ---------- UPLOAD (pakai EXIF asli) ----------
-  async function handleFile(file){
+  function freshGPS(){
+    return new Promise((res,rej)=>{
+      if(!navigator.geolocation) return rej(new Error('Browser tidak mendukung GPS'));
+      navigator.geolocation.getCurrentPosition(res, rej, {enableHighAccuracy:true, maximumAge:60000, timeout:20000});
+    });
+  }
+
+  // Foto dianggap "baru dipotret" bila file dibuat maksimal 3 menit lalu
+  const FRESH_MS = 3*60*1000;
+
+  async function handleFile(file, fromCamera=false){
     if(!file) return;
     closeCamera();
     let ex=null;
     try{ ex = await exifr.parse(file, {gps:true, pick:['DateTimeOriginal','CreateDate','latitude','longitude','GPSLatitude','GPSLongitude']}); }catch(e){}
-    const time = ex && (ex.DateTimeOriginal || ex.CreateDate);
-    const hasGps = ex && typeof ex.latitude==='number' && typeof ex.longitude==='number';
+    let time = ex && (ex.DateTimeOriginal || ex.CreateDate);
+    let lat = ex && ex.latitude, lng = ex && ex.longitude;
+    let source = 'EXIF foto asli';
+    const hasGps = typeof lat==='number' && typeof lng==='number';
+
     if(!time || !hasGps){
-      status('Foto ini tidak menyimpan data '+(!hasGps&&!time?'GPS dan waktu':!hasGps?'GPS':'waktu')+
-        ' (biasanya terhapus jika dikirim lewat WhatsApp). Pakai file asli dari galeri kamera, atau potret langsung dengan tombol Buka Kamera.','err');
-      return;
+      const age = Date.now() - file.lastModified;
+      const isFresh = age >= -60000 && age <= FRESH_MS;
+      if(!isFresh){
+        status('Foto ini tidak menyimpan data '+(!hasGps&&!time?'GPS dan waktu':!hasGps?'GPS':'waktu')+
+          ' (terhapus oleh WhatsApp atau browser). Gunakan tombol "Potret dengan Kamera HP" atau "Kamera Browser" agar foto langsung dicap GPS saat dipotret.','err');
+        return;
+      }
+      // Foto baru saja dipotret: pakai GPS perangkat sekarang
+      status('Foto baru terdeteksi, membaca GPS perangkat…','info');
+      try{
+        const pos = await freshGPS();
+        lastFix = pos; showFix(pos);
+        if(!hasGps){ lat = pos.coords.latitude; lng = pos.coords.longitude; }
+        if(!time) time = new Date(file.lastModified);
+        source = `${fromCamera?'Kamera HP':'Foto baru'} + GPS (±${Math.round(pos.coords.accuracy)} m)`;
+      }catch(e){
+        status('GPS tidak bisa dibaca: '+(e.code===1?'izin lokasi ditolak.':e.message||'coba lagi di tempat terbuka.'),'err');
+        return;
+      }
     }
     let img;
     try{ img = await createImageBitmap(file, {imageOrientation:'from-image'}); }
     catch(e){ img = await new Promise((res,rej)=>{const i=new Image(); i.onload=()=>res(i); i.onerror=rej; i.src=URL.createObjectURL(file);}); }
-    setPhoto(img, {time:new Date(time), lat:ex.latitude, lng:ex.longitude, source:'EXIF foto asli'});
+    setPhoto(img, {time:new Date(time), lat, lng, source});
   }
 
   // ---------- SET FOTO & ALAMAT ----------
@@ -477,6 +508,12 @@
   $('btnShot').onclick=shoot;
   $('btnUpload').onclick=()=>$('fileInput').click();
   $('fileInput').onchange=e=>{ handleFile(e.target.files[0]); e.target.value=''; };
+  $('btnNative').onclick=()=>{
+    // minta izin lokasi lebih dulu supaya GPS sudah "hangat" saat foto kembali
+    if(navigator.geolocation) navigator.geolocation.getCurrentPosition(p=>{lastFix=p; showFix(p);},()=>{},{enableHighAccuracy:true,timeout:20000});
+    $('camInput').click();
+  };
+  $('camInput').onchange=e=>{ handleFile(e.target.files[0], true); e.target.value=''; };
   $('btnDownload').onclick=download;
   $('btnReset').onclick=resetPhoto;
   $('btnGeocode').onclick=()=>reverseGeocode();
