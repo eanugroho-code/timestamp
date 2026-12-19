@@ -49,6 +49,8 @@
   .hidden{display:none!important}
   .manual{border:2px dashed #2c6b9e;border-radius:10px;padding:12px;margin-top:12px;background:#f5f9fc}
   .manual h3{font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:#2c6b9e;margin-bottom:4px}
+  .uploadbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  .uploadbar .tag{font-size:11px;color:#777;background:#f4f1ea;padding:4px 10px;border-radius:12px}
 </style>
 </head>
 <body>
@@ -65,7 +67,7 @@
       <h2><span>Preview</span><span class="src" id="srcLabel">Belum ada foto</span></h2>
       <div class="body">
         <div class="stage" id="stage">
-          <div class="placeholder" id="placeholder"><b>📷</b>Tekan <b style="display:inline;font-size:inherit">Potret dengan Kamera HP</b> untuk mulai.<br>Foto langsung dicap waktu &amp; GPS saat dipotret.</div>
+          <div class="placeholder" id="placeholder"><b>📷</b>Tekan <b style="display:inline;font-size:inherit">Potret dengan Kamera HP</b> untuk mulai.<br>Atau upload foto format apa pun (JPG, PNG, WEBP, HEIC, GIF, BMP).</div>
           <video id="video" class="hidden" playsinline muted></video>
           <canvas id="out" class="hidden"></canvas>
           <div class="gpsbadge" id="gpsBadge">Mencari GPS…</div>
@@ -81,8 +83,22 @@
           <button id="btnDownload" disabled>⬇️ Download JPG</button>
           <button id="btnReset" class="b-grey">🔄 Foto Baru</button>
         </div>
+
+        <!-- Fallback upload: pilih sumber data bila foto tanpa EXIF -->
+        <div class="uploadbar">
+          <span class="tag">Foto tanpa EXIF/GPS?</span>
+          <label style="font-size:12px;display:flex;gap:6px;align-items:center;cursor:pointer">
+            <input type="checkbox" id="uUseNow" checked style="width:15px;height:15px;accent-color:#2d8f5e">
+            Pakai GPS &amp; waktu perangkat saat ini
+          </label>
+          <label style="font-size:12px;display:flex;gap:6px;align-items:center;cursor:pointer">
+            <input type="checkbox" id="uUseManual" checked style="width:15px;height:15px;accent-color:#2d8f5e">
+            Pakai Setup Manual (jika diisi)
+          </label>
+        </div>
+
         <div class="status" id="status"></div>
-        <p class="hint">Halaman ini harus dibuka lewat <b>https://</b> atau localhost supaya kamera dan GPS diizinkan browser. Waktu dan koordinat diambil dari jam perangkat dan GPS saat memotret, atau dari data EXIF foto yang diupload, sehingga tidak bisa diubah manual.</p>
+        <p class="hint">Halaman ini harus dibuka lewat <b>https://</b> atau localhost supaya kamera dan GPS diizinkan browser. Upload menerima <b>semua format gambar</b>; jika foto tidak membawa EXIF/GPS, data otomatis diambil dari Setup Manual atau GPS perangkat saat ini.</p>
       </div>
     </div>
   </section>
@@ -206,7 +222,8 @@
   </section>
 </main>
 
-<input type="file" id="fileInput" accept="image/jpeg,image/heic,image/*" class="hidden">
+<!-- Terima SEMUA format gambar -->
+<input type="file" id="fileInput" accept="image/*,.heic,.heif,.avif,.webp,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff" class="hidden">
 <input type="file" id="camInput" accept="image/*" capture="environment" class="hidden">
 
 <script>
@@ -221,7 +238,7 @@
   let baseImage = null;
   let meta = null;
   let mapCache = {key:'', canvas:null};
-  let manual = null; // {time: Date, lat, lng} | null
+  let manual = null; // {time, lat, lng, force}
 
   // ---------- SETTINGS ----------
   const SETTING_IDS = ['sPos','sFmt','sSize','sNote','sMap','sZoom','sColor','sQ',
@@ -243,7 +260,7 @@
   // ---------- UTIL ----------
   function status(msg, type='info'){
     const el=$('status'); el.textContent=msg; el.className='status show '+type;
-    clearTimeout(status.t); status.t=setTimeout(()=>el.classList.remove('show'), 5000);
+    clearTimeout(status.t); status.t=setTimeout(()=>el.classList.remove('show'), 6000);
   }
   const p2 = n => String(n).padStart(2,'0');
   function tzLabel(d){
@@ -271,7 +288,6 @@
     const la=parseFloat($('mLat').value), ln=parseFloat($('mLng').value);
     let time=null, lat=null, lng=null;
     if(dv && tv){
-      // gabung tanggal + jam (time bisa "HH:MM" atau "HH:MM:SS")
       const parts = tv.split(':');
       const hh = +parts[0]||0, mm = +parts[1]||0, ss = +parts[2]||0;
       const d = new Date(dv+'T00:00:00');
@@ -289,7 +305,6 @@
     }
     manual = {time:m.time, lat:m.lat, lng:m.lng, force};
     if(meta){
-      // terapkan ke foto yang sedang dibuka
       if(m.time) meta.time = m.time;
       if(m.lat!==null && m.lng!==null){ meta.lat = m.lat; meta.lng = m.lng; }
       meta.source = 'Manual setup' + (force?' (paksa)':'');
@@ -301,7 +316,6 @@
       if(m.lat!==null && m.lng!==null) reverseGeocode(m.lat, m.lng);
       status('Data manual diterapkan ke foto.','ok');
     } else {
-      // belum ada foto: isi tampilan koordinat/waktu
       if(m.time) $('vTime').value = fmtTime(m.time);
       if(m.lat!==null && m.lng!==null) $('vCoord').value = `${m.lat.toFixed(6)}, ${m.lng.toFixed(6)}`;
       $('dataSrc').textContent = 'Manual setup (belum ada foto)';
@@ -321,7 +335,7 @@
     $('mLng').value = meta.lng.toFixed(6);
   }
 
-  // ---------- GPS (kamera langsung) ----------
+  // ---------- GPS ----------
   function startGPS(){
     if(!navigator.geolocation){ status('Browser ini tidak mendukung GPS.','err'); return; }
     const b=$('gpsBadge'); b.style.display='block'; b.className='gpsbadge'; b.textContent='Mencari GPS…';
@@ -336,6 +350,18 @@
     }, {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
   }
   function stopGPS(){ if(watchId!==null) navigator.geolocation.clearWatch(watchId); watchId=null; $('gpsBadge').style.display='none'; }
+
+  function freshGPS(){
+    return new Promise((res,rej)=>{
+      if(!navigator.geolocation) return rej(new Error('Browser tidak mendukung GPS'));
+      navigator.geolocation.getCurrentPosition(res, rej, {enableHighAccuracy:true, maximumAge:60000, timeout:20000});
+    });
+  }
+  function showFix(pos){
+    const c=pos.coords, acc=Math.round(c.accuracy);
+    $('vAcc').value = `±${acc} m ` + (acc<=20?'(sangat baik)':acc<=50?'(baik)':acc<=150?'(sedang)':'(lemah)');
+    const t=new Date(pos.timestamp); $('vFix').value = `${p2(t.getHours())}.${p2(t.getMinutes())}.${p2(t.getSeconds())}`;
+  }
 
   // ---------- KAMERA ----------
   async function openCamera(){
@@ -356,7 +382,9 @@
     const useManual = manual && manual.force;
     if(!useManual && !lastFix){ status('GPS belum didapat.','err'); return; }
     const v=$('video'), c=document.createElement('canvas');
-    c.width=v.videoWidth; c.height=v.videoHeight; c.getContext('2d').drawImage(v,0,0);
+    c.width=v.videoWidth; c.height=v.videoHeight;
+    const cx=c.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,c.width,c.height);
+    cx.drawImage(v,0,0);
     let time = manual && manual.time ? manual.time : new Date();
     let lat, lng, source;
     if(useManual && manual.lat!==null && manual.lng!==null){
@@ -370,72 +398,101 @@
     setPhoto(c, {time, lat, lng, source});
   }
 
-  // ---------- UPLOAD (pakai EXIF asli) ----------
-  function freshGPS(){
-    return new Promise((res,rej)=>{
-      if(!navigator.geolocation) return rej(new Error('Browser tidak mendukung GPS'));
-      navigator.geolocation.getCurrentPosition(res, rej, {enableHighAccuracy:true, maximumAge:60000, timeout:20000});
-    });
+  // ---------- DECODE GAMBAR (semua format) ----------
+  async function decodeImage(file){
+    try{ return await createImageBitmap(file, {imageOrientation:'from-image'}); }catch(e){}
+    try{
+      return await new Promise((res,rej)=>{
+        const url=URL.createObjectURL(file); const i=new Image();
+        i.onload=()=>{ URL.revokeObjectURL(url); res(i); };
+        i.onerror=()=>{ URL.revokeObjectURL(url); rej(new Error('Format gambar tidak didukung browser')); };
+        i.src=url;
+      });
+    }catch(e){}
+    try{
+      if(window.exifr && exifr.decode){
+        const buf=await file.arrayBuffer();
+        const img=await exifr.decode(buf);
+        if(img) return img;
+      }
+    }catch(e){}
+    throw new Error('Format gambar tidak bisa dibaca (coba JPG/PNG/WEBP).');
   }
-  const FRESH_MS = 3*60*1000;
 
+  // ---------- HANDLE UPLOAD (semua foto, tanpa penolakan) ----------
   async function handleFile(file, fromCamera=false){
     if(!file) return;
     closeCamera();
+
+    // 1) coba baca EXIF (boleh gagal untuk PNG/WEBP/GIF)
     let ex=null;
-    try{ ex = await exifr.parse(file, {gps:true, pick:['DateTimeOriginal','CreateDate','latitude','longitude','GPSLatitude','GPSLongitude']}); }catch(e){}
+    try{
+      ex = await exifr.parse(file, {gps:true, pick:['DateTimeOriginal','CreateDate','latitude','longitude']});
+    }catch(e){}
+
     let time = ex && (ex.DateTimeOriginal || ex.CreateDate);
     let lat = ex && ex.latitude, lng = ex && ex.longitude;
-    let source = 'EXIF foto asli';
     const hasGps = typeof lat==='number' && typeof lng==='number';
+    let source = 'EXIF foto asli';
 
-    const useManual = manual && manual.force;
-    if(useManual){
+    const forceManual = manual && manual.force;
+
+    // 2) tentukan sumber data — TIDAK ADA PENOLAKAN
+    if(forceManual){
       if(manual.time) time = manual.time;
       if(manual.lat!==null && manual.lng!==null){ lat=manual.lat; lng=manual.lng; }
       source = 'Manual setup (paksa)';
-    } else if(!time || !hasGps){
-      const age = Date.now() - file.lastModified;
-      const isFresh = age >= -60000 && age <= FRESH_MS;
-      if(!isFresh){
-        // coba pakai manual sebagai fallback
-        if(manual && (manual.time || (manual.lat!==null && manual.lng!==null))){
-          if(manual.time) time=manual.time;
-          if(manual.lat!==null && manual.lng!==null){ lat=manual.lat; lng=manual.lng; }
-          source='Manual setup (fallback)';
-        } else {
-          status('Foto ini tidak menyimpan data '+(!hasGps&&!time?'GPS dan waktu':!hasGps?'GPS':'waktu')+
-            ' (terhapus oleh WhatsApp atau browser). Gunakan tombol "Potret dengan Kamera HP" atau "Kamera Browser", atau isi Setup Manual.','err');
-          return;
-        }
-      } else {
-        status('Foto baru terdeteksi, membaca GPS perangkat…','info');
+    }
+    else if(hasGps && time){
+      source = 'EXIF foto asli';
+    }
+    else {
+      const useManual = manual && $('uUseManual').checked;
+      const useNow    = $('uUseNow').checked;
+
+      let tM = useManual && manual.time ? manual.time : null;
+      let laM = useManual && manual.lat!==null ? manual.lat : null;
+      let lnM = useManual && manual.lng!==null ? manual.lng : null;
+
+      let tNow=null, laNow=null, lnNow=null;
+      if(useNow){
         try{
           const pos = await freshGPS();
           lastFix = pos; showFix(pos);
-          if(!hasGps){ lat = pos.coords.latitude; lng = pos.coords.longitude; }
-          if(!time) time = new Date(file.lastModified);
-          source = `${fromCamera?'Kamera HP':'Foto baru'} + GPS (±${Math.round(pos.coords.accuracy)} m)`;
-        }catch(e){
-          if(manual && (manual.time || (manual.lat!==null && manual.lng!==null))){
-            if(manual.time) time=manual.time;
-            if(manual.lat!==null && manual.lng!==null){ lat=manual.lat; lng=manual.lng; }
-            source='Manual setup (fallback)';
-          } else {
-            status('GPS tidak bisa dibaca: '+(e.code===1?'izin lokasi ditolak.':e.message||'coba lagi di tempat terbuka.'),'err');
-            return;
-          }
-        }
+          tNow = new Date(pos.timestamp);
+          laNow = pos.coords.latitude; lnNow = pos.coords.longitude;
+        }catch(e){ /* lanjut pakai manual / waktu file */ }
       }
+
+      // waktu: EXIF → manual → GPS now → waktu file → now
+      if(!time) time = tM || tNow || new Date(file.lastModified || Date.now());
+
+      // koordinat: EXIF → manual → GPS now → tetap kosong (tetap proses)
+      if(!hasGps){
+        if(laM!==null && lnM!==null){ lat=laM; lng=lnM; }
+        else if(laNow!==null && lnNow!==null){ lat=laNow; lng=lnNow; }
+      }
+
+      const parts=[];
+      if(ex) parts.push('EXIF');
+      if(laM!==null || tM) parts.push('manual');
+      if(laNow!==null) parts.push('GPS saat ini');
+      if(!parts.length) parts.push('waktu file');
+      source = parts.join(' + ');
+
+      // jika koordinat tetap kosong, pakai 0,0 agar tetap bisa diproses
+      if(typeof lat!=='number' || typeof lng!=='number'){ lat=0; lng=0; source+=' (koordinat belum diisi)'; }
     }
-    if(!time) time = manual && manual.time ? manual.time : new Date();
-    if(typeof lat!=='number' || typeof lng!=='number'){
-      if(manual && manual.lat!==null && manual.lng!==null){ lat=manual.lat; lng=manual.lng; source+=' + manual coords'; }
-      else { status('Koordinat tidak tersedia. Isi Setup Manual lat/long.','err'); return; }
-    }
+
+    // 3) decode gambar
     let img;
-    try{ img = await createImageBitmap(file, {imageOrientation:'from-image'}); }
-    catch(e){ img = await new Promise((res,rej)=>{const i=new Image(); i.onload=()=>res(i); i.onerror=rej; i.src=URL.createObjectURL(file);}); }
+    try{ img = await decodeImage(file); }
+    catch(e){ status(e.message,'err'); return; }
+
+    // 4) waktu valid
+    if(!time) time = new Date();
+    if(time instanceof Date && isNaN(time.getTime())) time = new Date();
+
     setPhoto(img, {time:new Date(time), lat, lng, source});
   }
 
@@ -453,12 +510,7 @@
     await reverseGeocode();
   }
 
-  // ---------- BACA GPS PERANGKAT (tanpa foto) ----------
-  function showFix(pos){
-    const c=pos.coords, acc=Math.round(c.accuracy);
-    $('vAcc').value = `±${acc} m ` + (acc<=20?'(sangat baik)':acc<=50?'(baik)':acc<=150?'(sedang)':'(lemah)');
-    const t=new Date(pos.timestamp); $('vFix').value = `${p2(t.getHours())}.${p2(t.getMinutes())}.${p2(t.getSeconds())}`;
-  }
+  // ---------- BACA GPS PERANGKAT ----------
   function readGPS(){
     if(!navigator.geolocation){ status('Browser ini tidak mendukung GPS.','err'); return; }
     const btn=$('btnGps'); btn.disabled=true; btn.textContent='⏳ Membaca GPS…';
@@ -482,6 +534,7 @@
 
   async function reverseGeocode(lat, lng){
     if(typeof lat!=='number'){ if(!meta) return; lat=meta.lat; lng=meta.lng; }
+    if(lat===0 && lng===0) return; // koordinat belum diisi
     status('Mengambil nama wilayah dari koordinat…','info');
     try{
       const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=id`);
@@ -539,9 +592,11 @@
   async function render(){
     if(!baseImage||!meta) return;
     const token=++renderToken;
-    const W=baseImage.width, H=baseImage.height;
+    const W=baseImage.width||baseImage.naturalWidth||baseImage.videoWidth;
+    const H=baseImage.height||baseImage.naturalHeight||baseImage.videoHeight;
     const out=$('out'); out.width=W; out.height=H;
     const ctx=out.getContext('2d');
+    ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,W,H);
     ctx.drawImage(baseImage,0,0,W,H);
     $('vTime').value = fmtTime(meta.time);
 
@@ -579,7 +634,7 @@
     ctx.shadowColor='transparent'; ctx.shadowBlur=0; ctx.shadowOffsetX=0; ctx.shadowOffsetY=0;
 
     const mapMode=$('sMap').value;
-    if(mapMode!=='off'){
+    if(mapMode!=='off' && !(meta.lat===0 && meta.lng===0)){
       const mw=Math.round(short*0.30), mh=Math.round(mw*0.72);
       let mx, my;
       if(mapMode==='opp'){ mx = right?margin:W-margin-mw; my = bottom?H-margin-mh:margin; }
